@@ -45,9 +45,18 @@ class AuditResult:
         return [f for f in self.findings if f.severity == "GREEN"]
 
 
-def read_dart_files(project_path: str) -> List[Tuple[str, List[str]]]:
-    """Returns list of (filepath, lines) for all .dart files in lib/."""
+def read_dart_files(project_path: str) -> Tuple[List[Tuple[str, List[str]]], List[Tuple[str, str]]]:
+    """Returns (files, unreadable).
+
+    files      — [(filepath, lines)] for every .dart file that could be read
+    unreadable — [(filepath, reason)] for every one that could not
+
+    Unreadable files are reported rather than dropped. A file that was never
+    examined is not a file that passed, and silently skipping it makes the
+    audit report clean for code it never looked at.
+    """
     files = []
+    unreadable = []
     lib_path = Path(project_path) / "lib"
     if not lib_path.exists():
         lib_path = Path(project_path)
@@ -57,9 +66,9 @@ def read_dart_files(project_path: str) -> List[Tuple[str, List[str]]]:
             with open(dart_file, "r", encoding="utf-8") as f:
                 lines = f.readlines()
             files.append((str(dart_file), lines))
-        except Exception:
-            pass
-    return files
+        except Exception as e:
+            unreadable.append((str(dart_file), f"{type(e).__name__}: {e}"))
+    return files, unreadable
 
 
 def detect_state_manager(all_files: List[Tuple[str, List[str]]]) -> str:
@@ -398,7 +407,13 @@ Examples:
         sys.exit(1)
 
     print(f"🔍 Scanning Flutter project: {os.path.abspath(project_path)}")
-    dart_files = read_dart_files(project_path)
+    dart_files, unreadable = read_dart_files(project_path)
+
+    if unreadable:
+        print(f"⚠️  {len(unreadable)} file(s) could NOT be read and were NOT audited:")
+        for bad_path, reason in unreadable:
+            print(f"     {bad_path} — {reason}")
+        print()
 
     if not dart_files:
         print(f"❌ No .dart files found in {project_path}/lib/")
@@ -432,8 +447,12 @@ Examples:
 
     print_results(result, show_all=args.all)
 
-    # Exit code: 1 if critical issues found
-    sys.exit(1 if result.red else 0)
+    if unreadable:
+        print(f"❌ {len(unreadable)} file(s) were not audited — see the warning above.")
+
+    # Exit code: 1 if critical issues found, or if any file could not be audited.
+    # Exiting 0 with files unread would report a clean audit of code nobody read.
+    sys.exit(1 if (result.red or unreadable) else 0)
 
 
 if __name__ == "__main__":
